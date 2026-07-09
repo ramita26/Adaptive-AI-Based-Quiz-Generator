@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HOME</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='home.css') }}">
+
+  <script>
+    if(!localStorage.getItem("user")){
+      window.location.href = "/";
+    }
+  </script>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+
+<div class="container">
+
+  <!-- Navigation -->
+    <div class="buttonbox">
+            <button><a href="{{ url_for('about') }}">About Us</a></button>
+            <button><a href="{{ url_for('dashboard') }}">Home</a></button>
+            <button><a href="{{ url_for('quiz') }}">Quizz</a></button>
+            <button><a href="{{ url_for('latest_results') }}">Latest</a></button>
+            <button><a href="{{ url_for('home') }}">Performance</a></button>
+            <button><a href="{{ url_for('history') }}">History</a></button>
+            <button><a href="{{ url_for('contact') }}">Contact</a></button>
+    </div>
+
+  <h1 style="text-align:center;">Welcome Back 👋</h1>
+  
+  <div style="text-align:center;margin:25px 0;">
+    <h3>Select Subject</h3>
+    <select id="subjectSelect" class="subject-dropdown">
+
+        <option value="">Select Subject</option>
+    </select>
+    <br><br>
+
+    <button class="load-btn" class="load-btn" onclick="loadSubjectProgress()">
+        Load Result
+    </button>
+</div>
+
+<div id="resultsSection" style="display:none;">
+    <!-- Progress Info -->
+    <!-- ===========================
+        OVERALL PERFORMANCE
+    =========================== -->
+
+    <div id="overallBox" class="overall-box">
+
+        <h2 style="text-align:center;">
+            📊 Overall Performance
+        </h2>
+        <div id="subjectSummary"></div>
+    </div>
+    <br>
+    
+    <!-- ===========================
+        OVERALL TREND GRAPH
+    =========================== -->
+
+    <h2 style="text-align:center;">
+        📈 Overall Quiz Performance Trend
+    </h2>
+
+    <div style="width:90%; height:450px; margin:auto;">
+        <canvas id="trendChart"></canvas>
+    </div>
+    
+<script>
+let classificationChart = null;
+let trendChart = null;
+let selectedQuizChart=null;
+const user = JSON.parse(localStorage.getItem("user"));
+
+if (!user) {
+    window.location.href = "/";
+}
+
+/* =====================================
+   LOAD SUBJECTS
+===================================== */
+async function loadSubjects() {
+    try {
+        const response = await fetch(`/get_subjects?user_id=${user.id}`);
+        const subjects = await response.json();
+        const select = document.getElementById("subjectSelect");
+
+        if (!select) {
+            console.error("subjectSelect not found.");
+            return;
+        }
+
+        select.innerHTML =
+            `<option value="">Select Subject</option>`;
+
+        subjects.forEach(subject => {
+            select.innerHTML += `
+                <option value="${subject.id}">
+                    ${subject.name}
+                </option>
+            `;
+        });
+    }
+
+    catch(err){
+        console.error(err);
+    }
+    
+}
+
+/* =====================================
+   LOAD RESULT BUTTON
+===================================== */
+async function loadSubjectProgress(){
+
+    const subjectId =
+        document.getElementById("subjectSelect").value;
+
+    if(subjectId==""){
+        alert("Please select a subject.");
+        return;
+    }
+
+    document.getElementById("resultsSection").style.display="block";
+
+    await loadSubjectSummary();
+
+    await loadHistoryGraph();
+
+    await loadQuizDropdown(subjectId);
+}
+
+
+async function loadSubjectSummary(){
+
+    const subjectId=document.getElementById("subjectSelect").value;
+    const response=await fetch(`/get_subject_summary?user_id=${user.id}&subject_id=${subjectId}`);
+    const data=await response.json();
+    document.getElementById("subjectSummary").innerHTML=`
+
+    <div class="summary-grid">
+        <div class="summary-card">
+            <h4>Total Quizzes</h4>
+            <h2>${data.quizzes||0}</h2>
+        </div>
+
+        <div class="summary-card">
+            <h4>Best Score</h4>
+            <h2>${data.best_score||0}%</h2>
+        </div>
+
+        <div class="summary-card">
+            <h4>Average Score</h4>
+            <h2>${data.average_score||0}%</h2>
+        </div>
+
+        <div class="summary-card">
+            <h4>Latest Score</h4>
+            <h2>${data.latest_score||0}%</h2>
+        </div>
+
+        <div class="summary-card">
+            <h4>Questions Attempted</h4>
+            <h2>${data.total_questions||0}</h2>
+        </div>
+
+        <div class="summary-card">
+            <h4>Correct</h4>
+            <h2>${data.correct||0}</h2>
+        </div>
+
+        <div class="summary-card">
+            <h4>Wrong</h4>
+            <h2>${data.wrong||0}</h2>
+        </div>
+
+        <div class="summary-card">
+            <h4>Accuracy</h4>
+            <h2>${data.accuracy||0}%</h2>
+        </div>
+    </div>
+    `;
+}
+
+
+/* =====================================
+   LOAD PROGRESS
+===================================== */
+async function loadProgress(subjectId) {
+    try {
+
+        document.getElementById("progressBox").innerHTML = `
+        <h3>Loading Result...</h3>
+        `;
+        const response =
+        await fetch(
+            `/get_progress?user_id=${user.id}&subject_id=${subjectId}`
+        );
+
+        const data = await response.json();
+
+        if (!data.success) {
+            document.getElementById("progressBox").innerHTML = `
+                <h3>${data.message}</h3>
+            `;
+
+            if(classificationChart){
+                classificationChart.destroy();
+            }
+            return;
+        }
+
+        document.getElementById("progressBox").innerHTML = `
+            <h2>👤 ${data.fullname}</h2>
+            <p><b>Current Level:</b> ${data.level}</p>
+            <p><b>Current Score:</b> ${data.current_score}%</p>
+            <p><b>Total Questions:</b> ${data.total}</p>
+            <p><b>Correct:</b> ${data.correct}</p>
+            <p><b>Wrong:</b> ${data.wrong}</p>
+            <p><b>Accuracy:</b> ${data.accuracy}%</p>
+        `;
+
+        drawClassificationChart(
+            data.correct,
+            data.wrong,
+            data.accuracy
+        );
+    }
+
+    catch(err){
+        console.error(err);
+        document.getElementById("progressBox").innerHTML=
+        "<h3>Unable to load progress.</h3>";
+    }
+}
+
+
+
+
+
+async function loadQuizDropdown(subjectId){
+
+    const response = await fetch(`/get_subject_history?user_id=${user.id}&subject_id=${subjectId}`);
+    const quizzes = await response.json();
+    const dropdown = document.getElementById("quizHistory");
+    dropdown.innerHTML = `<option value="">Select Quiz</option>`;
+
+    if(quizzes.length === 0){
+        document.getElementById("previousSection").style.display = "none";
+        return;
+    }
+
+    document.getElementById("previousSection").style.display = "block";
+
+    quizzes.forEach(q=>{
+        dropdown.innerHTML += `
+            <option value="${q.quiz_number}">
+                Quiz ${q.quiz_number} (${q.score}%)
+            </option>`;
+    });
+    document.getElementById("historyQuiz").selectedIndex=0;
+
+}
+
+
+async function loadQuizReport(){
+
+    const subjectId=document.getElementById("subjectSelect").value;
+    const quizNumber=document.getElementById("quizHistory").value;
+
+    if(quizNumber===""){
+        document.getElementById("quizReport").innerHTML="";
+        return;
+    }
+
+    console.log("Subject :",subjectId);
+    console.log("Quiz :",quizNumber);
+
+    const response=await fetch(`/get_quiz_report?user_id=${user.id}&subject_id=${subjectId}&quiz_number=${quizNumber}`);
+
+    const report=await response.json();
+
+    console.log(report);
+
+    if(!report || Object.keys(report).length===0){
+        alert("Quiz Report Not Found");
+        return;
+    }
+
+    showQuizReport(report);
+}
+
+
+
+function showQuizReport(report){
+
+    document.getElementById("quizReport").innerHTML=`
+    
+        <div class="report-card">
+    
+            <h2>${report.subject} - Quiz ${report.quiz_number}</h2>
+    
+            <div class="report-grid">
+    
+                <div class="info-card">
+    
+                <h3>Quiz Information</h3>
+    
+                <table class="info-table">
+                    <tr><td>Date :</td><td>${report.date}</td></tr>
+                    <tr><td>Day :</td><td>${report.day}</td></tr>
+                    <tr><td>Started :</td><td>${report.start_time}</td></tr>
+                    <tr><td>Ended :</td><td>${report.end_time}</td></tr>
+                    <tr><td>Duration :</td><td>${report.duration} mins</td></tr>
+                </table>
+    
+            </div>
+    
+            <div class="info-card">
+    
+                <h3>Performance</h3>
+    
+                <table class="info-table">
+                    <tr><td>Attempted :</td><td>${report.total}</td></tr>
+                    <tr><td>Correct :</td><td>${report.correct}</td></tr>
+                    <tr><td>Wrong :</td><td>${report.wrong}</td></tr>
+                    <tr><td>Accuracy :</td><td>${report.score}%</td></tr>
+                    <tr><td>Level :</td><td>${report.level}</td></tr>
+                </table>
+    
+            </div>
+    
+        </div>
+    
+        <div class="quizChartContainer">
+            <canvas id="selectedQuizChart"></canvas>
+        </div>
+    
+    </div>
+    `;
+    
+    drawSelectedQuizChart(report);
+    
+}
+
+
+
+function drawSelectedQuizChart(report) {
+
+    const ctx = document.getElementById("selectedQuizChart").getContext("2d");
+
+    if (selectedQuizChart) {
+        selectedQuizChart.destroy();
+    }
+
+    selectedQuizChart = new Chart(ctx, {
+
+        type: "bar",
+
+        data: {
+
+            labels: [
+                "Attempted",
+                "Correct",
+                "Wrong"
+            ],
+
+            datasets: [{
+                data: [
+                    report.total,
+                    report.correct,
+                    report.wrong
+                ]
+            }]
+
+        },
+
+        options: {
+
+            responsive: true,
+            maintainAspectRatio: false,
+
+            plugins: {
+
+                legend: {
+                    display: false
+                },
+
+                title: {
+                    display: true,
+                    text: "Selected Quiz Performance"
+                }
+
+            },
+
+            scales: {
+
+                y: {
+
+                    beginAtZero: true,
+                    suggestedMax: Math.max(10, Number(report.total) + 2),
+
+                    ticks: {
+                        stepSize: 1
+                    }
+
+                }
+
+            }
+
+        }
+
+    });
+
+}
+
+
+async function loadOverallPerformance() {
+
+    const subjectId = document.getElementById("subjectSelect").value;
+
+    const response = await fetch(
+        `/get_overall_subject?user_id=${user.id}&subject_id=${subjectId}`
+    );
+
+    const data = await response.json();
+
+    document.getElementById("overallContent").innerHTML = `
+
+    <div class="overall-grid">
+
+        <div class="overall-item">
+            <p>Questions Attempted</p>
+            <h2>${data.attempted || 0}</h2>
+        </div>
+
+        <div class="overall-item">
+            <p>Correct</p>
+            <h2>${data.correct || 0}</h2>
+        </div>
+
+        <div class="overall-item">
+            <p>Wrong</p>
+            <h2>${data.wrong || 0}</h2>
+        </div>
+
+        <div class="overall-item">
+            <p>Accuracy</p>
+            <h2>${data.accuracy || 0}%</h2>
+        </div>
+
+    </div>
+
+    `;
+
+}
+
+/* =====================================
+   GRAPH 1
+===================================== */
+function drawClassificationChart(correct, wrong, accuracy){
+
+    const ctx=document
+    .getElementById("classificationChart")
+    .getContext("2d");
+
+    if(classificationChart){
+        classificationChart.destroy();
+    }
+
+    classificationChart = new Chart(ctx,{
+        type:"bar",
+        data:{
+            labels:[
+                "Correct",
+                "Wrong",
+                "Accuracy"
+            ],
+
+            datasets:[{
+                label:"Performance",
+                data:[
+                    correct,
+                    wrong,
+                    accuracy
+                ]
+            }]
+        },
+
+        options:{
+            responsive:true,
+            scales:{
+                y:{
+                    beginAtZero:true,
+                    max:100
+                }
+            }
+        }
+    });
+}
+
+/* =====================================
+   GRAPH 2
+===================================== */
+async function loadHistoryGraph() {
+
+    const subjectId = document.getElementById("subjectSelect").value;
+
+    if (subjectId === "") {
+        return;
+    }
+
+    try {
+
+        const response = await fetch(
+            `/get_overall_graph?user_id=${user.id}&subject_id=${subjectId}`
+        );
+
+        const history = await response.json();
+
+        if (!history || history.length === 0) {
+
+            if (trendChart) {
+                trendChart.destroy();
+            }
+
+            return;
+        }
+
+        const labels = history.map(q => `Quiz ${q.quiz_number}`);
+        const values = history.map(q => Number(q.score));
+
+        const ctx = document.getElementById("trendChart").getContext("2d");
+
+        if (trendChart) {
+            trendChart.destroy();
+        }
+
+        trendChart = new Chart(ctx, {
+
+            type: "line",
+
+            data: {
+
+                labels: labels,
+
+                datasets: [{
+
+                    label: "Quiz Accuracy (%)",
+
+                    data: values,
+
+                    borderWidth: 4,
+
+                    pointRadius: 7,
+
+                    pointHoverRadius: 12,
+                    pointBorderWidth:3,
+
+                    tension: 0.25,
+
+                    fill: false
+
+                }]
+
+            },
+
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        display: true
+                    },
+
+                    title: {
+                        display: true,
+                        text: "Overall Quiz Performance"
+                    }
+
+                },
+
+                scales: {
+
+                    x: {
+
+                        title: {
+                            display: true,
+                            text: "Quiz Number"
+                        }
+
+                    },
+
+                    y: {
+
+                        beginAtZero: true,
+
+                        max: 100,
+
+                        ticks: {
+                            stepSize: 10
+                        },
+
+                        title: {
+                            display: true,
+                            text: "Accuracy (%)"
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    catch (err) {
+
+        console.error(err);
+
+    }
+
+}
+
+/* =====================================
+   START
+===================================== */
+loadSubjects();
+
+</script>
+</body>
+</html>

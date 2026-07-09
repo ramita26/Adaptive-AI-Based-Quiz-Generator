@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TECHAI-CONTACT US</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='contact.css') }}">
+
+    <script>
+if(!localStorage.getItem("user")){
+    window.location.href = "/";
+}
+</script>
+
+
+</head>
+<body>
+    <div class="container">
+        
+        <div class="buttonbox">
+            <button><a href="{{ url_for('about') }}">About Us</a></button>
+            <button><a href="{{ url_for('dashboard') }}">Home</a></button>
+            <button><a href="{{ url_for('quiz') }}">Quizz</a></button>
+            <button><a href="{{ url_for('latest_results') }}">Latest</a></button>
+            <button><a href="{{ url_for('home') }}">Performance</a></button>
+            <button><a href="{{ url_for('history') }}">History</a></button>
+            <button><a href="{{ url_for('contact') }}">Contact</a></button>
+        </div>
+        
+        <h1>CONTACT US</h1>
+        <div class="contact">
+        <h2>Customer Care: 1203456789</h2>
+        <h2>Email Us At: email@gmail.com</h2>
+        <h2><img src="{{ url_for('static', filename='insta.jpg') }}"><a href="about:blank">Instagram</a></h2>
+        <h2><img src="{{ url_for('static', filename='face.jpg') }}"><a href="about:blank">Facebook</a></h2>
+        <h2><img src="{{ url_for('static', filename='x.jpg') }}"><a href="about:blank">X</a></h2>
+    </div>
+    </div>
+    <script
+    chatbot_id="672d98401ed1eb618297b897"
+    src="https://app.thinkstack.ai/bot/thinkstackai-loader.min.js">
+</script>
+</body>
+</html>

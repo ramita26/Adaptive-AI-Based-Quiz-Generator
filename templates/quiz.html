@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Quiz</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='quiz.css') }}">
+
+  <style>
+    .option-btn {
+      display: block;
+      margin: 10px auto;
+      padding: 12px;
+      width: 70%;
+      border-radius: 10px;
+      border: none;
+      background: #f1f1f1;
+      cursor: pointer;
+      font-size: 16px;
+      transition: 0.2s;
+    }
+    .option-btn:hover { background: #d6e9ff; }
+    .correct-btn { background-color: #90ee90 !important; }
+    .wrong-btn { background-color: #ffb3b3 !important; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+
+  <div class="buttonbox">
+    <button><a href="{{ url_for('about') }}">About Us</a></button>
+    <button><a href="{{ url_for('dashboard') }}">Home</a></button>
+    <button><a href="{{ url_for('quiz') }}">Quizz</a></button>
+    <button><a href="{{ url_for('latest_results') }}">Latest</a></button>
+    <button><a href="{{ url_for('home') }}">Performance</a></button>
+    <button><a href="{{ url_for('history') }}">History</a></button>
+    <button><a href="{{ url_for('contact') }}">Contact</a></button>
+  </div>
+
+  <!-- ⭐ CENTER WRAPPER STARTS HERE -->
+  <div class="center-wrapper">
+    <h1>Adaptive Quiz</h1>
+    <h2>Upload New Subject</h2>
+    <input type="text" id="subjectName" placeholder="Enter Subject Name">
+    <br>
+    <input type="file" id="uploadFileInput">
+    <br>
+
+    <button type="button" id="generateBtn">
+        Generate Questions
+    </button>
+
+    <button id="showQuestionBtn" onclick="startQuiz()" style="display:none;">
+        Start Quiz
+    </button>
+
+    <!-- Hidden until quiz starts -->
+    <div id="questionBox" style="display:none;">
+      <hr>
+        <h3 id="questionStats"></h3>
+        <div id="scoreBox" class="score-box" style="display:none;"></div>
+        <h3 id="question"></h3>
+        <div id="options"></div>
+        <p id="result"></p>
+        <p id="explanation"></p>
+        <hr>
+
+        <button id="nextBtn" onclick="loadQuestion()" class="next-btn">
+            Next Question
+        </button>
+
+        <button id="endBtn" onclick="endQuiz()" class="end-btn">
+            🛑 End Quiz
+        </button>
+        <br>
+    </div>
+</div>
+  
+</div>
+<script src="{{ url_for('static', filename='quiz.js') }}"></script>
+</body>
+</html>

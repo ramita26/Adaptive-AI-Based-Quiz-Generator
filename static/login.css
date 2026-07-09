@@ -1,0 +1,112 @@
+*{
+    margin: 0;
+    padding: 0;
+}
+body{
+    background-image: url(Image123.jpg);
+}
+
+.form-box{
+    width: 370px;
+    height: 600px;
+    position: relative; 
+    margin: 3% auto;
+    background: #f0f5f6;
+    padding: 5px;
+    padding-left: 30px;
+    overflow: hidden;
+    box-shadow: 1px 1px 6px 6px #9c9a9a;
+    border-radius: 20px;
+}
+
+.buttonbox{
+    width: 220px;
+    margin: 35px auto;
+    position: relative; 
+    box-shadow: 0 0 20px 9px #ff61241f;
+    border-radius: 30px;
+    margin-top: 50px;
+}
+
+.toggle-btn{
+    padding: 10px 30px;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    outline: none;
+    position: relative;
+}
+#btn{
+    top: 0;
+    left: 0;
+    position: absolute;
+    width: 110px;
+    height: 100%;
+    background: linear-gradient(to right,#ff105f,#ffad06);
+    border-radius: 30px;
+    transition: .5s;
+}
+.input-group{
+    top: 150px;
+    position: absolute;
+    width: 280px;
+    transition: .5s;
+}
+.input-field{
+    width: 100%;
+    padding: 5px 0;
+    padding-left: 20px;
+    margin: 5px 0;
+    margin-left: 10px;
+    border-left: 1px solid #262121;
+    border-top: 1px solid #262121;
+    border-right: 1px solid #262121;
+    border-bottom: 1px solid #262121;
+    background: whitesmoke;
+}
+.input-field1{
+    width: 100%;
+    padding: 5px 0;
+    padding-left: 20px;
+    margin: 5px 0;
+    margin-left: 10px;
+    border-left: 1px solid #262121;
+    border-top: 1px solid #262121;
+    border-right: 1px solid #262121;
+    border-bottom: 1px solid #262121;
+    background: whitesmoke;
+}
+
+.forgot-pass{
+    text-decoration: underline;
+    font-size: 10px;
+    font-family: cursive;
+    margin-top: 3px;
+    margin-left: 20px;
+}
+.submit-btn{
+    width: 85%;
+    padding: 10px 30px;
+    cursor: pointer;
+    display: block;
+    margin: auto;
+    background: linear-gradient(to right,#ff105f,#ffad06);
+    border-radius: 30px;
+    margin-left: 40px;
+}
+.check-box{
+    margin: 30px 10px 30px 0;
+    cursor: pointer;
+}
+span{
+    color: #777;
+    font-size: 15px;
+    bottom: 65px;
+    position: absolute;
+}
+#login{
+    left: 50px;
+}
+#register{
+    left: 450px;
+}
