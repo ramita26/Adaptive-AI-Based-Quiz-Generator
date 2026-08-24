@@ -1,0 +1,194 @@
+*{
+    margin:0;
+    padding:0;
+    box-sizing:border-box;
+    font-family:Arial, Helvetica, sans-serif;
+}
+
+body{
+    margin:0;
+}
+
+.login-page{
+    width:100%;
+    min-height:100vh;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    background:url("/Image123.jpg") center center/cover no-repeat;
+    padding:30px;
+}
+
+.login-card{
+    width:430px;
+    background:#edf3f5;
+    border-radius:20px;
+    padding:30px 28px;
+    box-shadow:0 8px 22px rgba(0,0,0,.25);
+}
+
+/* ---------------- Toggle ---------------- */
+
+.toggle-wrapper{
+    width:200px;
+    height:40px;
+    margin:0 auto 30px;
+
+    position:relative;
+
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+
+    border-radius:30px;
+    overflow:hidden;
+
+    background:#fff;
+    box-shadow:0 0 18px rgba(255,120,0,.18);
+}
+
+.toggle-slider{
+    position:absolute;
+    top:0;
+    left:0;
+
+    width:100px;
+    height:40px;
+
+    border-radius:30px;
+    background:linear-gradient(90deg,#ff0f5b,#ffad06);
+
+    transition:.35s;
+    z-index:1;
+}
+
+.toggle-slider.left{
+    left:0;
+}
+
+.toggle-slider.right{
+    left:100px;
+}
+
+.toggle-btn{
+    width:100px;
+    height:40px;
+    border:none;
+    outline:none;
+    background:transparent !important;
+    box-shadow:none !important;
+    appearance:none;
+    -webkit-appearance:none;
+
+    display:flex;
+    justify-content:center;
+    align-items:center;
+
+    padding:0;
+    margin:0;
+
+    cursor:pointer;
+    position:relative;
+    z-index:2;
+
+    font-size:15px;
+    font-weight:500;
+    color:#333;
+    text-align:center;
+    line-height:40px;
+}
+
+.toggle-btn.active{
+    color:#fff;
+}
+
+/* ---------------- Form ---------------- */
+
+.login-form{
+    display:flex;
+    flex-direction:column;
+    gap:14px;
+}
+
+.input-field{
+    width:100%;
+    height:45px;
+    border:1px solid #d8d8d8;
+    border-radius:10px;
+    outline:none;
+    padding:0 16px;
+    font-size:15px;
+    background:#fff;
+}
+
+.input-field:focus{
+    border-color:#ff7a18;
+}
+
+.remember-row{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    margin:6px 0 8px;
+    font-size:15px;
+    color:#555;
+}
+
+.remember-row input{
+    width:18px;
+    height:18px;
+    cursor:pointer;
+}
+
+.remember-row span{
+    position:static;
+    font-size:16px;
+    color:#555;
+}
+
+/* ---------------- Button ---------------- */
+
+.submit-btn{
+    width:72%;
+    height:46px;
+    margin:12px auto 0;
+    border:none;
+    border-radius:28px;
+    background:linear-gradient(90deg,#ff0f5b,#ffad06);
+    color:#fff;
+    font-size:17px;
+    font-weight:600;
+    cursor:pointer;
+    display:block;
+}
+
+.submit-btn:hover{
+    transform:translateY(-2px);
+    box-shadow:0 8px 20px rgba(255,120,0,.25);
+}
+
+/* ---------------- Register ---------------- */
+
+.register-form{
+    display:flex;
+    flex-direction:column;
+    gap:12px;
+}
+
+.register-form .input-field{
+    height:44px;
+}
+
+/* ---------------- Mobile ---------------- */
+
+@media(max-width:600px){
+
+    .login-card{
+        width:95%;
+        padding:30px 22px;
+    }
+
+    .submit-btn{
+        width:100%;
+    }
+}

@@ -1,32 +1,56 @@
-from flask import Flask, render_template, request, jsonify
-from sentence_transformers import SentenceTransformer
-from transformers import pipeline
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+from agents.hint_agent import HintAgent
+from agents.recommendation_agent import RecommendationAgent
+from agents.question_agent import QuestionAgent
 import mysql.connector
 import os
 import re
-import random
 import uuid
-from datetime import datetime
 import pdfplumber
 import docx
+import time
+import traceback
+import random
 
-model = SentenceTransformer("all-MiniLM-L6-v2")
-print("Loading Question Generation model...")
 
-qg = pipeline(
-    "text2text-generation",
-    model="valhalla/t5-small-qg-hl",
-    tokenizer="valhalla/t5-small-qg-hl"
-)
+def calculate_level(answered,correct,current_level):
 
-print("Question Generation model loaded.")
+    if answered==0:
+        return current_level
+
+    accuracy=(correct/answered)*100
+
+    if current_level=="easy":
+        if answered>=10 and accuracy>=80:
+            return "medium"
+        return "easy"
+
+    if current_level=="medium":
+        if answered>=20 and accuracy>=80:
+            return "hard"
+        if accuracy<50:
+            return "easy"
+        return "medium"
+
+    if current_level=="hard":
+        if accuracy<60:
+            return "medium"
+        return "hard"
+
+    return current_level
+
 
 app = Flask(__name__)
+CORS(
+    app,
+    origins=["http://localhost:5173"],
+    supports_credentials=True
+)
 UPLOAD_FOLDER = "uploads"
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 
-# ------------------ MySQL ------------------
 DB_CONFIG = {
     "host": "localhost",
     "user": "root",
@@ -39,42 +63,6 @@ DB_CONFIG = {
 def get_db():
     return mysql.connector.connect(**DB_CONFIG)
 
-# ------------------ ROUTES ------------------
-@app.route("/")
-def login1():
-    return render_template("login.html")  # ✅ Always open login first
-
-@app.route("/home")
-def home():
-    return render_template("home.html")   
-
-@app.route("/about")
-def about():
-    return render_template("about.html")
-
-@app.route("/dashboard")
-def dashboard():
-    return render_template("dashboard.html")
-
-@app.route("/quiz")
-def quiz():
-    return render_template("quiz.html")
-
-@app.route("/contact")
-def contact():
-    return render_template("contact.html")
-
-@app.route("/latest_results")
-def latest_results():
-    session_id = request.args.get("session_id")
-    return render_template(
-        "latest_results.html",
-        session_id=session_id
-    )
-
-@app.route("/history")
-def history():
-    return render_template("history.html")
 
 @app.route("/register", methods=["POST"])
 def register():
@@ -141,20 +129,11 @@ def login():
                 "message":"Invalid credentials"
             })
 
-        session_id=str(uuid.uuid4())
-
-        cursor.execute("""
-            INSERT INTO quiz_sessions (user_id,session_id,level,score,total,correct,wrong)
-            VALUES(%s,%s,'easy',0,0,0,0)
-        """,(user["id"],session_id))
-
-        db.commit()
         cursor.close()
         db.close()
 
         return jsonify({
             "success":True,
-            "session_id":session_id,
             "user":{
                 "id":user["id"],
                 "fullname":user["fullname"],
@@ -172,197 +151,6 @@ def login():
             "success":False,
             "message":str(e)
         })
-
-
-
-def generate_mcqs_from_text(text, num_questions=15):
-    import nltk
-    from nltk.tokenize import sent_tokenize, word_tokenize
-    import numpy as np
-
-    sentences = sent_tokenize(text)
-    candidate_pool = set()
-  
-    for index, sent in enumerate(sentences):
-        try:
-            words = word_tokenize(sent)
-            tags = nltk.pos_tag(words)
-        except Exception:
-            continue
-        
-        temp_noun = []
-        for word, tag in tags:
-            if tag in ('NN', 'NNS', 'NNP', 'NNPS', 'JJ'):
-                if len(word) > 2 and word.isalnum():
-                    temp_noun.append(word)
-            else:
-                if temp_noun:
-                    phrase = " ".join(temp_noun)
-                    try:
-                        idx = words.index(temp_noun[-1])
-                        last_word_tag = tags[idx][1]
-                        if last_word_tag.startswith('NN'):
-                            candidate_pool.add(phrase)
-                    except Exception:
-                        pass
-                    temp_noun = []
-        if temp_noun:
-            phrase = " ".join(temp_noun)
-            try:
-                idx = words.index(temp_noun[-1])
-                last_word_tag = tags[idx][1]
-                if last_word_tag.startswith('NN'):
-                    candidate_pool.add(phrase)
-            except Exception:
-                pass
-
-    candidate_pool = list(candidate_pool)
-    if len(candidate_pool) < 4:
-        candidate_pool += ["Software engineering", "System architecture", "Data structures", "Algorithms", "Database management", "Network protocols"]
-        
-    try:
-        pool_embeddings = model.encode(candidate_pool, convert_to_numpy=True)
-    except Exception as e:
-        print("Embedding encoding failed, using dummy embeddings:", e)
-        pool_embeddings = np.random.rand(len(candidate_pool), 384)
-    
-    mcqs = []
-    generated_questions = set()
-    random.shuffle(sentences)
-    
-    for sent in sentences:
-        sent = sent.strip()
-        if len(sent.split()) < 8 or len(sent) > 300:
-            continue
-            
-        try:
-            sent_words = word_tokenize(sent)
-            sent_tags = nltk.pos_tag(sent_words)
-        except Exception:
-            continue
-        
-        sent_candidates = []
-        temp_noun = []
-        for word, tag in sent_tags:
-            if tag in ('NN', 'NNS', 'NNP', 'NNPS'):
-                if len(word) > 2 and word.isalnum():
-                    temp_noun.append(word)
-            else:
-                if temp_noun:
-                    phrase = " ".join(temp_noun)
-                    if phrase in candidate_pool:
-                        sent_candidates.append(phrase)
-                    temp_noun = []
-        if temp_noun:
-            phrase = " ".join(temp_noun)
-            if phrase in candidate_pool:
-                sent_candidates.append(phrase)
-                
-        if not sent_candidates:
-            continue
-            
-        for correct_answer in sent_candidates:
-            if len(correct_answer.split()) > 4: 
-                continue
-            if correct_answer not in sent:
-                continue
-                
-            input_text = f"<hl> {correct_answer} <hl> {sent} </s>"
-
-            try:
-                outputs = qg(
-                    input_text,
-                    max_length=64,
-                    num_return_sequences=1
-                )
-
-                question_text = outputs[0]["generated_text"].strip()
-
-            except Exception as e:
-                continue
-                
-            if not question_text or len(question_text.split()) < 4:
-                continue
-            if not question_text.endswith("?"):
-                question_text += "?"
-            
-            question_text = question_text[0].upper() + question_text[1:]
-            
-            q_lower = question_text.lower()
-            if q_lower in generated_questions:
-                continue
-            generated_questions.add(q_lower)
-            
-            try:
-                correct_emb = model.encode([correct_answer], convert_to_numpy=True)[0]
-            except Exception:
-                correct_emb = np.random.rand(384)
-            
-            similarities = []
-            for i, cand in enumerate(candidate_pool):
-                if cand.lower() == correct_answer.lower() or cand.lower() in correct_answer.lower() or correct_answer.lower() in cand.lower():
-                    continue
-                try:
-                    dot_prod = np.dot(correct_emb, pool_embeddings[i])
-                    norm_a = np.linalg.norm(correct_emb)
-                    norm_b = np.linalg.norm(pool_embeddings[i])
-                    sim = dot_prod / (norm_a * norm_b) if norm_a > 0 and norm_b > 0 else 0.0
-                except Exception:
-                    sim = random.random()
-                similarities.append((cand, sim))
-                
-            similarities.sort(key=lambda x: x[1], reverse=True)
-            distractors = [item[0] for item in similarities[:3]]
-            
-            fallback_distractors = ["Alternative implementation", "Secondary process", "Standard approach", "System resource"]
-            for f_dist in fallback_distractors:
-                if len(distractors) >= 3:
-                    break
-                if f_dist.lower() != correct_answer.lower() and f_dist not in distractors:
-                    distractors.append(f_dist)
-                    
-            clean=[]
-
-            for d in distractors:
-                if d.lower()==correct_answer.lower():
-                    continue
-                if d.lower() in [x.lower() for x in clean]:
-                    continue
-
-                clean.append(d)
-
-            while len(clean)<3:
-                clean.append("None of the above")
-
-            options=[correct_answer]+clean[:3]
-            random.shuffle(options)
-            correct_letter = chr(65 + options.index(correct_answer))
-            
-            explanation = (
-                f"The correct answer is '{correct_answer}'. "
-                f"Explanation: Based on the study material sentence: \"{sent}\""
-            )
-            
-            word_count = len(sent.split())
-            if word_count < 12:
-                difficulty = "easy"
-            elif word_count < 22:
-                difficulty = "medium"
-            else:
-                difficulty = "hard"
-                
-            mcqs.append({
-                "question": question_text,
-                "options": options,
-                "correct": correct_letter,
-                "explanation": explanation,
-                "difficulty": difficulty
-            })
-            break 
-            
-        if len(mcqs) >= num_questions:
-            break
-    return mcqs
 
 
 def extract_text(filepath):
@@ -402,230 +190,138 @@ def extract_text(filepath):
         return ""
 
 
-@app.route("/get_subject_quiz_history")
-def get_subject_quiz_history():
-
-    user_id=request.args.get("user_id")
-    subject_id=request.args.get("subject_id")
-
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
-
-    cursor.execute("""
-        SELECT id, quiz_number, DATE(created_at) date,created_at
-        FROM quiz_sessions
-        WHERE user_id=%s AND subject_id=%s AND total>0
-        ORDER BY quiz_number
-    """,(user_id,subject_id))
-
-    rows=cursor.fetchall()
-    cursor.close()
-    db.close()
-    return jsonify(rows)
-    
-    
-@app.route("/get_quiz_history")
-def get_quiz_history():
-
-    user_id=request.args.get("user_id")
-    subject_id=request.args.get("subject_id")
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
-
-    cursor.execute("""
-    SELECT quiz_number,score,total,correct,wrong,level,created_at
-    FROM quiz_sessions
-    WHERE user_id=%s AND subject_id=%s
-    ORDER BY quiz_number
-    """,(user_id,subject_id))
-
-    data=cursor.fetchall()
-    cursor.close()
-    db.close()
-
-    return jsonify(data)
-
-  
-@app.route("/get_quiz_details")
-def get_quiz_details():
-
-    session_id=request.args.get("session_id")
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
-
-    cursor.execute("""
-        SELECT score, total, correct, wrong, level, created_at, ended_at, quiz_number
-        FROM quiz_sessions
-        WHERE session_id=%s
-    """,(session_id,))
-
-    row=cursor.fetchone()
-    cursor.close()
-    db.close()
-    return jsonify(row)
-
-
-@app.route("/next_question_by_subject")
-def next_question_by_subject():
-
-    try:
-        user_id = request.args.get("user_id")
-        subject_id = request.args.get("subject_id")
-        db = get_db()
-        cursor = db.cursor(dictionary=True)
-
-        cursor.execute("""
-            SELECT i.id,i.question,i.option_a,i.option_b,i.option_c,i.option_d,i.correct_option,i.explanation,i.difficulty,
-                a.response_text,a.is_correct
-            FROM items i LEFT JOIN attempts a ON i.id = a.item_id AND a.user_id=%s
-            WHERE i.subject_id=%s
-            ORDER BY i.id
-        """,(user_id, subject_id))
-
-        questions = cursor.fetchall()
-        cursor.close()
-        db.close()
-
-        return jsonify({
-            "success": True,
-            "count": len(questions),
-            "questions": questions
-        })
-
-    except Exception as e:
-        print("next_question_by_subject:", e)
-        return jsonify({
-            "success": False,
-            "message": str(e)
-        })
-
-
-@app.route("/upload_doc", methods=["POST"])
+@app.route("/upload_doc",methods=["POST"])
 def upload_doc():
     try:
-        file = request.files.get("file")
-        user_id = request.form.get("user_id")
-        subject = request.form.get("subject")
+        file=request.files.get("file")
+        user_id=request.form.get("user_id")
+        subject=request.form.get("subject")
 
         if not file:
-            return jsonify({
-                "success": False,
-                "message": "Please choose a document."
-            })
+            return jsonify({"success":False,"message":"Please choose a document."})
 
         if not subject:
-            return jsonify({
-                "success": False,
-                "message": "Enter subject name."
-            })
+            return jsonify({"success":False,"message":"Enter subject name."})
 
-        db = get_db()
-        cursor = db.cursor(dictionary=True)
+        db=get_db()
+        cursor=db.cursor(dictionary=True)
 
-        cursor.execute("""SELECT id FROM subjects WHERE user_id=%s AND name=%s""", (user_id, subject))
-        row = cursor.fetchone()
+        cursor.execute("SELECT id FROM subjects WHERE user_id=%s AND name=%s",(user_id,subject))
+        row=cursor.fetchone()
 
         if row:
-            subject_id = row["id"]
+            subject_id=row["id"]
         else:
-            cursor.execute("""
-                INSERT INTO subjects(user_id,name)
-                VALUES(%s,%s)
-            """, (user_id, subject))
-
+            cursor.execute("INSERT INTO subjects(user_id,name) VALUES(%s,%s)",(user_id,subject))
             db.commit()
-            subject_id = cursor.lastrowid
+            subject_id=cursor.lastrowid
 
         cursor.execute("""
-            SELECT COUNT(*) AS total
-            FROM quiz_sessions
-            WHERE user_id=%s
-            AND subject_id=%s
-        """, (user_id, subject_id))
+        SELECT COUNT(*) total
+        FROM quiz_sessions
+        WHERE user_id=%s
+        AND subject_id=%s
+        """,(user_id,subject_id))
 
-        quiz_number = cursor.fetchone()["total"] + 1
-
-        session_id = str(uuid.uuid4())
+        quiz_number=cursor.fetchone()["total"]+1
+        session_id=str(uuid.uuid4())
 
         cursor.execute("""
-        INSERT INTO quiz_sessions (user_id,subject_id,session_id,quiz_number,level,score,total,correct,wrong,created_at)
+        INSERT INTO quiz_sessions(user_id,subject_id,session_id,quiz_number,level,score,total,correct,wrong,created_at)
         VALUES(%s,%s,%s,%s,%s,0,0,0,0,NOW())
         """,(user_id,subject_id,session_id,quiz_number,"easy"))
-
         db.commit()
 
-        cursor.execute("""DELETE FROM items WHERE subject_id=%s""", (subject_id,))
-        db.commit()
-
-
-        filepath = os.path.join(
-            app.config["UPLOAD_FOLDER"],
-            file.filename
-        )
-
+        filepath=os.path.join(app.config["UPLOAD_FOLDER"],file.filename)
         file.save(filepath)
 
-        text = extract_text(filepath)
-        paragraphs = split_into_paragraphs(text)
+        text=extract_text(filepath)
 
         if not text:
             cursor.close()
             db.close()
+            return jsonify({"success":False,"message":"Could not extract text."})
 
-            return jsonify({
-                "success": False,
-                "message": "Could not extract text."
-            })
+        print("="*70)
+        print("Generating AI Questions...")
+        print("="*70)
 
-        paragraphs = split_into_paragraphs(text)
-        count = 0
+        start=time.time()
+        
+        mcqs = QuestionAgent.generate(text)
 
-        for para in paragraphs:
-            mcqs = generate_mcqs_from_text(para,num_questions=3)
-            if not mcqs:
-                continue
+        print("Gemini Time :",round(time.time()-start,2),"seconds")
 
-            for mcq in mcqs:
-                question = mcq["question"]
-                options = mcq["options"]
-                correct = mcq["correct"]
-                explanation = mcq["explanation"]
-                difficulty = mcq["difficulty"]
-
-                cursor.execute("""SELECT id FROM items WHERE question=%s AND subject_id=%s""",(question,subject_id))
-
-                if cursor.fetchone():
-                    continue
-
-                cursor.execute("""
-                    INSERT INTO items
-                    (question, option_a, option_b, option_c, option_d, correct_option, explanation, subject_id, difficulty)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                """,(question, options[0], options[1], options[2], options[3], correct, explanation, subject_id, difficulty))
-
-                count += 1
-                db.commit()
-
-        if count == 0:
-            cursor.execute("""DELETE FROM quiz_sessions WHERE session_id=%s""", (session_id,))
-
+        if not mcqs:
+            cursor.execute("DELETE FROM quiz_sessions WHERE session_id=%s",(session_id,))
             db.commit()
             cursor.close()
             db.close()
+            return jsonify({"success":False,"message":"AI could not generate questions."})
 
-            return jsonify({
-                "success": False,
-                "message": "No conceptual questions could be generated."
-            })
+        values=[]
+
+        for mcq in mcqs:
+            cursor.execute("""
+            SELECT id 
+            FROM items 
+            WHERE question=%s AND session_id=%s""",(mcq["question"],session_id))
+
+            if cursor.fetchone():
+                continue
+
+            values.append((
+                session_id,
+                mcq["topic"],
+                mcq["question"],
+                mcq["option_a"],
+                mcq["option_b"],
+                mcq["option_c"],
+                mcq["option_d"],
+                mcq["correct_option"],
+                mcq["explanation"],
+                subject_id,
+                mcq.get("difficulty", "easy"),
+                mcq.get("difficulty_reason", ""),
+                mcq.get("difficulty_confidence", 95)
+            ))
+
+        generated_questions = len(mcqs)
+        count = len(values)
+
+        if values:
+            cursor.executemany("""
+            INSERT INTO items
+            (session_id,topic,question,option_a,option_b,option_c,option_d,correct_option,explanation,subject_id,difficulty,
+            difficulty_reason,difficulty_confidence)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """, values)
+
+        db.commit()
+
+        cursor.execute("""
+        UPDATE quiz_sessions
+        SET total=%s
+        WHERE session_id=%s
+        """, (generated_questions, session_id))
+
+        db.commit()
+
+        if count==0:
+            cursor.execute("DELETE FROM quiz_sessions WHERE session_id=%s",(session_id,))
+            db.commit()
+            cursor.close()
+            db.close()
+            return jsonify({"success":False,"message":"No valid questions generated."})
+
+        print("="*70)
+        print("Subject :",subject)
+        print("Quiz Number :",quiz_number)
+        print("Questions Generated :",count)
+        print("="*70)
 
         cursor.close()
         db.close()
-        
-        print("=" * 60)
-        print("Subject :", subject)
-        print("Questions Generated :", count)
-        print("Quiz Number :", quiz_number)
-        print("=" * 60)
 
         return jsonify({
             "success":True,
@@ -639,14 +335,13 @@ def upload_doc():
     except Exception as e:
         import traceback
         traceback.print_exc()
-
         return jsonify({
-            "success": False,
-            "message": str(e)
+            "success":False,
+            "message":str(e)
         })
 
 
-@app.route("/submit_answer", methods=["POST"])
+@app.route("/submit_answer",methods=["POST"])
 def submit_answer():
 
     try:
@@ -659,12 +354,18 @@ def submit_answer():
         db=get_db()
         cursor=db.cursor(dictionary=True)
 
-        cursor.execute("""SELECT correct_option, explanation,difficulty,subject_id FROM items WHERE id=%s""",(item_id,))
+        cursor.execute("""
+        SELECT correct_option,explanation,difficulty,subject_id
+        FROM items
+        WHERE id=%s
+        """,(item_id,))
+
         row=cursor.fetchone()
 
         if not row:
             cursor.close()
             db.close()
+
             return jsonify({
                 "success":False,
                 "message":"Question not found"
@@ -673,54 +374,46 @@ def submit_answer():
         correct_option=row["correct_option"]
         explanation=row["explanation"]
         current_level=row["difficulty"]
-        subject_id=row["subject_id"]
-
         is_correct=1 if response==correct_option else 0
 
         cursor.execute("""
-            INSERT INTO attempts
-            (user_id,item_id, response_text, is_correct,session_id)
-            VALUES(%s,%s,%s,%s,%s)
+        INSERT INTO attempts (user_id,item_id,response_text,is_correct,session_id)
+        VALUES(%s,%s,%s,%s,%s)
         """,(user_id,item_id,response,is_correct,session_id))
 
         db.commit()
 
-        new_level=current_level
-
-        if is_correct:
-            if current_level=="easy":
-                new_level="medium"
-            elif current_level=="medium":
-                new_level="hard"
-            else:
-                new_level="hard"
-        else:
-            new_level=current_level
-
-
         cursor.execute("""
-            SELECT COUNT(*) total,SUM(is_correct) correct
-            FROM attempts
-            WHERE session_id=%s
+        SELECT COUNT(*) total,SUM(is_correct) correct
+        FROM attempts
+        WHERE session_id=%s
         """,(session_id,))
 
         stats=cursor.fetchone()
-        total=stats["total"] or 0
+        answered=stats["total"] or 0
         correct=stats["correct"] or 0
-        wrong=total-correct
+        wrong=answered-correct
+
         accuracy=0
 
-        if total>0:
-            accuracy=round((correct/total)*100)
+        if answered>0:
+            accuracy=round((correct/answered)*100)
 
-        cursor.execute("""SELECT COUNT(*) AS total FROM items WHERE subject_id=%s""", (subject_id,))
-        available=cursor.fetchone()["total"]
+        new_level=calculate_level(answered,correct, current_level)
 
         cursor.execute("""
-            UPDATE quiz_sessions
-            SET total=%s,correct=%s,wrong=%s, score=%s,level=%s
-            WHERE session_id=%s
-        """,(total,correct,wrong,accuracy,new_level,session_id))
+        SELECT total
+        FROM quiz_sessions
+        WHERE session_id=%s
+        """,(session_id,))
+
+        total_questions=cursor.fetchone()["total"]
+
+        cursor.execute("""
+        UPDATE quiz_sessions
+        SET correct=%s,wrong=%s, score=%s,level=%s
+        WHERE session_id=%s
+        """,(correct,wrong, accuracy,new_level, session_id))
 
         db.commit()
         cursor.close()
@@ -733,132 +426,18 @@ def submit_answer():
             "explanation":explanation,
             "level":new_level,
             "score":accuracy,
-            "total":total,
-            "available":available
+            "answered":answered,
+            "total":total_questions,
+            "available":total_questions
         })
 
     except Exception as e:
         import traceback
         traceback.print_exc()
-
         return jsonify({
             "success": False,
             "message": str(e)
         })
-
-
-import re
-def split_into_paragraphs(text):
-
-    text = re.sub(r"\r", "", text)
-    text = re.sub(r"\n+", "\n", text)
-    paragraphs = []
-
-    for para in text.split("\n\n"):
-        para = para.strip()
-        if not para:
-            continue
-            
-        words = para.split()
-        chunk = []
-
-        for word in words:
-            chunk.append(word)
-            if len(chunk) >= 120:
-                paragraphs.append(" ".join(chunk))
-                chunk = []
-
-        if chunk:
-            paragraphs.append(" ".join(chunk))
-
-    return paragraphs
-
-
-@app.route("/get_progress")
-def get_progress():
-    try:
-        user_id = request.args.get("user_id")
-        subject_id = request.args.get("subject_id")
-
-        if not subject_id:
-            return jsonify({
-                "success": False,
-                "message": "Select a subject first."
-            })
-
-        db = get_db()
-        cursor = db.cursor(dictionary=True)
-
-        cursor.execute("""SELECT fullname FROM users WHERE id=%s""", (user_id,))
-        user = cursor.fetchone()
-
-        cursor.execute("""
-            SELECT total, correct, wrong, score, level
-            FROM quiz_sessions
-            WHERE user_id=%s
-            AND subject_id=%s
-            ORDER BY id DESC
-            LIMIT 1
-        """, (user_id, subject_id))
-
-        session = cursor.fetchone()
-        cursor.close()
-        db.close()
-
-        if not session:
-            return jsonify({
-                "success": False,
-                "message": "No quiz attempted for this subject."
-            })
-
-        return jsonify({
-            "success": True,
-            "fullname": user["fullname"],
-            "total": session["total"],
-            "correct": session["correct"],
-            "wrong": session["wrong"],
-            "accuracy": session["score"],
-            "current_score": session["score"],
-            "level": session["level"]
-        })
-
-    except Exception as e:
-        print("get_progress:", e)
-        return jsonify({
-            "success": False,
-            "message": str(e)
-        })
-
-
-@app.route("/results_graph")
-def results_graph():
-
-    user_id=request.args.get("user_id")
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
-
-    cursor.execute("""
-    SELECT correct,wrong
-    FROM quiz_sessions
-    WHERE user_id=%s
-    ORDER BY id DESC
-    LIMIT 1
-    """,(user_id,))
-
-    row=cursor.fetchone()
-    cursor.close()
-    db.close()
-
-    if not row:
-        return jsonify({
-            "success":False
-        })
-
-    return jsonify({
-        "success":True,
-        "correct":row["correct"],
-        "wrong":row["wrong"]
-    })
 
 
 @app.route("/get_history_quizzes")
@@ -887,174 +466,101 @@ def get_history_quizzes():
         return jsonify([])
 
 
-@app.route("/get_history_graph")
-def get_history_graph():
-    try:
-        user_id = request.args.get("user_id")
-        subject_id = request.args.get("subject_id")
-
-        if not subject_id:
-            return jsonify([])
-
-        db = get_db()
-        cursor = db.cursor(dictionary=True)
-
-        cursor.execute("""
-        SELECT quiz_number, score, created_at
-        FROM quiz_sessions
-        WHERE user_id=%s
-        AND subject_id=%s
-        ORDER BY quiz_number
-        """,(user_id,subject_id))
-
-        rows = cursor.fetchall()
-        rows.reverse()      
-        cursor.close()
-        db.close()
-        return jsonify(rows)
-
-    except Exception as e:
-        print(e)
-        return jsonify([])
-
-
 @app.route("/get_quiz_review")
 def get_quiz_review():
 
     try:
-
         session_id = request.args.get("session_id")
         offset = int(request.args.get("offset",0))
-
         db = get_db()
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
-
         SELECT
-
             i.question,
-
             i.option_a,
             i.option_b,
             i.option_c,
             i.option_d,
-
             i.correct_option,
-
             i.explanation,
-
             a.response_text,
-
             a.is_correct
-
         FROM attempts a
-
         JOIN items i
         ON a.item_id=i.id
-
         WHERE a.session_id=%s
-
         ORDER BY a.id
-
         LIMIT 10 OFFSET %s
-
         """,(session_id,offset))
 
         questions=cursor.fetchall()
 
         cursor.execute("""
-
         SELECT COUNT(*) total
-
         FROM attempts
-
         WHERE session_id=%s
-
         """,(session_id,))
 
         total=cursor.fetchone()["total"]
-
         cursor.close()
         db.close()
 
         return jsonify({
-
             "success":True,
-
             "questions":questions,
-
             "has_more":offset+10<total
-
         })
 
     except Exception as e:
-
         return jsonify({
-
             "success":False,
-
             "message":str(e)
-
         })
-
 
 
 @app.route("/get_history_summary")
 def get_history_summary():
 
     try:
-
         session_id=request.args.get("session_id")
-
         db=get_db()
         cursor=db.cursor(dictionary=True)
 
         cursor.execute("""
-
-        SELECT
-
-        total,
-
-        correct,
-
-        wrong
-
+        SELECT total,correct, wrong
         FROM quiz_sessions
-
         WHERE session_id=%s
-
         """,(session_id,))
 
         row=cursor.fetchone()
 
-        attempted=row["total"]
+        total=row["total"] or 0
+        correct=row["correct"] or 0
+        wrong=row["wrong"] or 0
 
-        correct=row["correct"]
+        cursor.execute("""
+        SELECT COUNT(*) total
+        FROM attempts
+        WHERE session_id=%s
+        """,(session_id,))
 
-        wrong=row["wrong"]
-
-        unattempted=0
+        attempted=cursor.fetchone()["total"]
+        unattempted=max(total-attempted,0)
 
         cursor.close()
         db.close()
 
         return jsonify({
-
+            "total":total,
             "attempted":attempted,
-
             "correct":correct,
-
             "wrong":wrong,
-
-            "unattempted":unattempted,
-
-            "total":attempted+unattempted
-
+            "unattempted":unattempted
         })
 
     except Exception as e:
-
+        print(e)
         return jsonify({})
 
 
@@ -1062,7 +568,6 @@ def get_history_summary():
 def get_subjects():
 
     try:
-
         user_id = request.args.get("user_id")
 
         db = get_db()
@@ -1089,10 +594,8 @@ def get_subjects():
         return jsonify(subjects)
 
     except Exception as e:
-
         import traceback
         traceback.print_exc()
-
         return jsonify([])
     
 
@@ -1100,18 +603,13 @@ def get_subjects():
 def get_subject_quizzes():
 
     try:
-
         subject_id = request.args.get("subject_id")
 
         db = get_db()
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
-            SELECT
-                session_id,
-                quiz_number,
-                score,
-                DATE_FORMAT(created_at,'%d %b %Y') AS quiz_date
+            SELECT session_id,quiz_number, score,DATE_FORMAT(created_at,'%d %b %Y') AS quiz_date
             FROM quiz_sessions
             WHERE subject_id=%s
             AND ended_at IS NOT NULL
@@ -1119,227 +617,281 @@ def get_subject_quizzes():
         """, (subject_id,))
 
         quizzes = cursor.fetchall()
-
         cursor.close()
         db.close()
 
         return jsonify(quizzes)
 
     except Exception as e:
-
         import traceback
         traceback.print_exc()
-
         return jsonify([])
-
-
-@app.route("/get_overall_performance")
-def get_overall_performance():
-
-    user_id=request.args.get("user_id")
-    subject_id=request.args.get("subject_id")
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
-
-    cursor.execute("""
-
-    SELECT SUM(total) attempted, SUM(correct) correct,SUM(wrong) wrong,ROUND(AVG(score),2) accuracy
-    FROM quiz_sessions
-    WHERE user_id=%s AND subject_id=%s
-    """,(user_id,subject_id))
-
-    data=cursor.fetchone()
-    cursor.close()
-    db.close()
-    return jsonify(data)
-
-    
-@app.route("/get_overall_subject")
-def get_overall_subject():
-
-    try:
-        user_id = request.args.get("user_id")
-        subject_id = request.args.get("subject_id")
-        db = get_db()
-        cursor = db.cursor(dictionary=True)
-
-        cursor.execute("""
-            SELECT
-                COUNT(*) AS quizzes,
-                SUM(total) AS attempted,
-                SUM(correct) AS correct,
-                SUM(wrong) AS wrong,
-                ROUND(AVG(score),2) AS accuracy
-            FROM quiz_sessions
-            WHERE user_id=%s
-            AND subject_id=%s
-            AND ended_at IS NOT NULL
-        """,(user_id,subject_id))
-
-        result = cursor.fetchone()
-        cursor.close()
-        db.close()
-        return jsonify(result)
-
-    except Exception as e:
-        print(e)
-        return jsonify({})
-        
-
-@app.route("/get_overall_graph")
-def get_overall_graph():
-
-    try:
-        user_id = request.args.get("user_id")
-        subject_id = request.args.get("subject_id")
-
-        db = get_db()
-        cursor = db.cursor(dictionary=True)
-
-        cursor.execute("""
-            SELECT quiz_number,score
-            FROM quiz_sessions
-            WHERE user_id=%s
-            AND subject_id=%s
-            AND ended_at IS NOT NULL
-            ORDER BY quiz_number
-        """,(user_id,subject_id))
-
-        graph = cursor.fetchall()
-        cursor.close()
-        db.close()
-        return jsonify(graph)
-
-    except Exception as e:
-        print(e)
-        return jsonify([])
-
-
-@app.route("/get_quiz_cards")
-def get_quiz_cards():
-
-    user_id=request.args.get("user_id")
-    subject_id=request.args.get("subject_id")
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
-
-    cursor.execute("""
-    SELECT id, quiz_number,DATE_FORMAT(created_at,'%d %b %Y') date,DATE_FORMAT(created_at,'%W') day,score
-    FROM quiz_sessions
-    WHERE user_id=%s
-    AND subject_id=%s
-    ORDER BY quiz_number DESC
-    """,(user_id,subject_id))
-
-    data=cursor.fetchall()
-    cursor.close()
-    db.close()
-    return jsonify(data)
 
 
 @app.route("/get_subject_summary")
 def get_subject_summary():
+    """
+    Calculate performance directly from items and attempts.
+
+    This keeps the recommendation meaningful even when Gemini is unavailable.
+    """
+    db = None
+    cursor = None
 
     try:
         user_id = request.args.get("user_id")
         subject_id = request.args.get("subject_id")
+
+        if not user_id or not subject_id:
+            return jsonify({
+                "success": False,
+                "message": "user_id and subject_id are required."
+            }), 400
+
         db = get_db()
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
-        SELECT
-            COUNT(*) AS quizzes,
-            MAX(score) AS best_score,
-            ROUND(AVG(score),2) AS average_score,
-            (
-                SELECT score
-                FROM quiz_sessions
-                WHERE user_id=%s
-                AND subject_id=%s
-                AND ended_at IS NOT NULL
-                ORDER BY quiz_number DESC
-                LIMIT 1
-            ) AS latest_score,
+            SELECT session_id, quiz_number, score
+            FROM quiz_sessions
+            WHERE user_id=%s
+              AND subject_id=%s
+              AND ended_at IS NOT NULL
+            ORDER BY quiz_number
+        """, (user_id, subject_id))
 
-            SUM(total) AS total_questions,
-            SUM(correct) AS correct,
-            SUM(wrong) AS wrong,
+        sessions = cursor.fetchall()
 
-            ROUND(
-                SUM(correct)*100/
-                NULLIF(SUM(total),0),
-            2) AS accuracy
+        if not sessions:
+            return jsonify({
+                "success": True,
+                "quizzes": 0,
+                "best_score": 0,
+                "average_score": 0,
+                "latest_score": 0,
+                "total_questions": 0,
+                "attempted": 0,
+                "unattempted": 0,
+                "correct": 0,
+                "wrong": 0,
+                "accuracy": 0,
+                "strengths": "",
+                "weaknesses": "",
+                "not_attempted_topics": "",
+                "recommendations": [],
+                "history": []
+            })
 
-        FROM quiz_sessions
-        WHERE user_id=%s
-        AND subject_id=%s
-        AND ended_at IS NOT NULL
-        """,(user_id,subject_id,user_id,subject_id))
+        session_ids = [row["session_id"] for row in sessions]
+        placeholders = ",".join(["%s"] * len(session_ids))
 
-        data = cursor.fetchone()
-        cursor.close()
-        db.close()
-        return jsonify(data)
+        total_questions = 0
+        attempted = 0
+        correct = 0
+        wrong = 0
+
+        for session_id in session_ids:
+            cursor.execute("""
+                SELECT COUNT(*) AS total
+                FROM items
+                WHERE session_id=%s
+            """, (session_id,))
+            item_row = cursor.fetchone() or {}
+            total_questions += int(item_row.get("total") or 0)
+
+            cursor.execute("""
+                SELECT
+                    COUNT(DISTINCT item_id) AS attempted,
+                    COUNT(DISTINCT CASE
+                        WHEN is_correct=1 THEN item_id
+                    END) AS correct,
+                    COUNT(DISTINCT CASE
+                        WHEN is_correct=0 THEN item_id
+                    END) AS wrong
+                FROM attempts
+                WHERE session_id=%s
+            """, (session_id,))
+            attempt_row = cursor.fetchone() or {}
+
+            attempted += int(attempt_row.get("attempted") or 0)
+            correct += int(attempt_row.get("correct") or 0)
+            wrong += int(attempt_row.get("wrong") or 0)
+
+        unattempted = max(total_questions - attempted, 0)
+        accuracy = round((correct / attempted) * 100, 2) if attempted else 0
+
+        scores = [float(row["score"] or 0) for row in sessions]
+
+        cursor.execute(f"""
+            SELECT
+                COALESCE(i.topic, 'General') AS topic,
+                COUNT(DISTINCT i.id) AS total,
+                COUNT(DISTINCT a.item_id) AS attempted,
+                COUNT(DISTINCT CASE
+                    WHEN a.is_correct=1 THEN i.id
+                END) AS correct
+            FROM items i
+            LEFT JOIN attempts a
+                ON a.item_id=i.id
+               AND a.session_id=i.session_id
+            WHERE i.session_id IN ({placeholders})
+            GROUP BY COALESCE(i.topic, 'General')
+            ORDER BY total DESC, topic ASC
+        """, session_ids)
+
+        topic_rows = cursor.fetchall()
+
+        strengths = []
+        weaknesses = []
+        not_attempted_topics = []
+        recommendations = []
+
+        for row in topic_rows:
+            topic = str(row.get("topic") or "General").strip()
+            topic_total = int(row.get("total") or 0)
+            topic_attempted = int(row.get("attempted") or 0)
+            topic_correct = int(row.get("correct") or 0)
+
+            if topic_total == 0:
+                continue
+
+            if topic_attempted == 0:
+                not_attempted_topics.append(
+                    f"{topic} — 0/{topic_total} attempted"
+                )
+                recommendations.append(
+                    f"{topic}: You have not tested this topic yet. "
+                    "Review it and attempt the unanswered questions."
+                )
+                continue
+
+            topic_accuracy = round(
+                (topic_correct / topic_attempted) * 100, 1
+            )
+
+            topic_text = (
+                f"{topic} — {topic_accuracy:.0f}% "
+                f"({topic_correct}/{topic_attempted})"
+            )
+
+            if topic_accuracy >= 80:
+                strengths.append(topic_text)
+                recommendations.append(
+                    f"{topic}: Strong area — {topic_correct} of "
+                    f"{topic_attempted} answers were correct. "
+                    "Maintain this performance and try harder questions."
+                )
+
+            elif topic_accuracy >= 50:
+                weaknesses.append(topic_text)
+                recommendations.append(
+                    f"{topic}: Needs improvement — {topic_correct} of "
+                    f"{topic_attempted} answers were correct. "
+                    "Review the concepts behind your wrong answers and "
+                    "practise more questions on this topic."
+                )
+
+            else:
+                weaknesses.append(topic_text)
+                recommendations.append(
+                    f"{topic}: Priority area — only {topic_correct} of "
+                    f"{topic_attempted} answers were correct. "
+                    "Revise the fundamentals, then practise basic questions "
+                    "before moving to harder ones."
+                )
+
+        if not strengths:
+            strengths.append(
+                "No topic reached 80% accuracy yet. Keep practising "
+                "to build stronger topic-level understanding."
+            )
+
+        if not weaknesses:
+            weaknesses.append(
+                "No topic is currently below 80% accuracy."
+            )
+
+        if not not_attempted_topics:
+            not_attempted_topics.append(
+                "All generated questions were attempted."
+            )
+
+        recommendations = list(dict.fromkeys(recommendations))
+
+        history = [
+            {
+                "quiz_number": int(row["quiz_number"] or 0),
+                "score": float(row["score"] or 0)
+            }
+            for row in sessions
+        ]
+
+        return jsonify({
+            "success": True,
+            "quizzes": len(sessions),
+            "best_score": round(max(scores), 2) if scores else 0,
+            "average_score": round(sum(scores) / len(scores), 2) if scores else 0,
+            "latest_score": round(scores[-1], 2) if scores else 0,
+            "total_questions": total_questions,
+            "attempted": attempted,
+            "unattempted": unattempted,
+            "correct": correct,
+            "wrong": wrong,
+            "accuracy": accuracy,
+            "strengths": "\n".join(strengths),
+            "weaknesses": "\n".join(weaknesses),
+            "not_attempted_topics": "\n".join(not_attempted_topics),
+            "recommendations": recommendations,
+            "history": history
+        })
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({
+            "success": False,
+            "message": str(e)
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+        if db:
+            db.close()
+
+
+@app.route("/get_hint", methods=["POST"])
+def get_hint():
+
+    try:
+
+        data = request.get_json(force=True)
+        question = data.get("question")
+
+        if not question:
+            return jsonify({
+                "success": False,
+                "message": "Question is required."
+            })
+
+        try:
+            hint = HintAgent.generate(question)
+        except Exception as hint_error:
+            print("Hint AI unavailable:", hint_error)
+            hint = "Focus on the key concept in the question, recall its definition or purpose, and eliminate the options that do not match."
+
+        return jsonify({
+            "success": True,
+            "hint": hint
+        })
 
     except Exception as e:
         print(e)
-        return jsonify({})
 
-
-@app.route("/get_previous_quizzes")
-def get_previous_quizzes():
-
-    user_id=request.args.get("user_id")
-    subject_id=request.args.get("subject_id")
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
-
-    cursor.execute("""
-    SELECT id,quiz_number,DATE_FORMAT(created_at,'%d %b %Y') AS date,DATE_FORMAT(created_at,'%W') AS day,
-           score,correct,wrong,total
-    FROM quiz_sessions
-    WHERE user_id=%s
-    AND subject_id=%s
-    ORDER BY quiz_number DESC
-    """,(user_id,subject_id))
-
-    quizzes=cursor.fetchall()
-    cursor.close()
-    db.close()
-    return jsonify(quizzes)
-
-
-@app.route("/view_quiz")
-def view_quiz():
-
-    quiz_id = request.args.get("quiz_id")
-    db = get_db()
-    cursor = db.cursor(dictionary=True)
-
-    cursor.execute("""
-    SELECT
-        q.quiz_number,
-        s.name AS subject,
-        q.total,
-        q.correct,
-        q.wrong,
-        q.score,
-        q.level,
-        DATE_FORMAT(q.created_at,'%d %b %Y') AS date,
-        DATE_FORMAT(q.created_at,'%W') AS day,
-        DATE_FORMAT(q.created_at,'%h:%i %p') AS start_time,
-        DATE_FORMAT(q.ended_at,'%h:%i %p') AS end_time,
-        TIMESTAMPDIFF(MINUTE,q.created_at,q.ended_at) AS duration
-    FROM quiz_sessions q
-    JOIN subjects s
-    ON q.subject_id=s.id
-    WHERE q.id=%s
-    """,(quiz_id,))
-
-    result = cursor.fetchone()
-    cursor.close()
-    db.close()
-    return jsonify(result)
+        return jsonify({
+            "success": False,
+            "message": str(e)
+        })
 
 
 @app.route("/check_subject")
@@ -1360,32 +912,68 @@ def check_subject():
     })
 
 
-@app.route("/get_subject_history")
-def get_subject_history():
+@app.route("/get_quote")
+def get_quote():
 
-    user_id=request.args.get("user_id")
-    subject_id=request.args.get("subject_id")
-    db=get_db()
-    cursor=db.cursor(dictionary=True)
+    try:
 
-    cursor.execute("""
-        SELECT
-            quiz_number,
-            score,
-            level,
-            DATE_FORMAT(created_at,'%d %b %Y') quiz_date,
-            DATE_FORMAT(created_at,'%W') quiz_day
-        FROM quiz_sessions
-        WHERE user_id=%s
-        AND subject_id=%s
-        AND ended_at IS NOT NULL
-        ORDER BY quiz_number
-    """,(user_id,subject_id))
+        page = request.args.get("page")
+        last_id = request.args.get("last_id")
 
-    data=cursor.fetchall()
-    cursor.close()
-    db.close()
-    return jsonify(data)
+        db = get_db()
+        cursor = db.cursor(dictionary=True)
+
+        if last_id:
+
+            cursor.execute("""
+            SELECT id,quote
+            FROM page_quotes
+            WHERE page_name=%s
+            AND id<>%s
+            ORDER BY RAND()
+            LIMIT 1
+            """,(page,last_id))
+
+            row = cursor.fetchone()
+
+            if not row:
+                cursor.execute("""
+                SELECT id,quote
+                FROM page_quotes
+                WHERE page_name=%s
+                ORDER BY RAND()
+                LIMIT 1
+                """,(page,))
+
+                row = cursor.fetchone()
+
+        else:
+            cursor.execute("""
+            SELECT id,quote
+            FROM page_quotes
+            WHERE page_name=%s
+            ORDER BY RAND()
+            LIMIT 1
+            """,(page,))
+
+            row = cursor.fetchone()
+
+        cursor.close()
+        db.close()
+
+        return jsonify({
+            "success":True,
+            "id":row["id"],
+            "quote":row["quote"]
+        })
+
+    except Exception as e:
+
+        print(e)
+
+        return jsonify({
+            "success":False
+        })
 
 
 @app.route("/get_quiz_report")
@@ -1399,46 +987,60 @@ def get_quiz_report():
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
-            SELECT
+        SELECT
+            s.name AS subject,
+            q.quiz_number,
+            q.total,
+            q.correct,
+            q.wrong,
+            q.score,
+            q.level,
 
-                s.name AS subject,
+            q.strengths,
+            q.weaknesses,
+            q.recommendations,
 
-                q.quiz_number,
+            DATE_FORMAT(q.created_at,'%d %b %Y') AS date,
+            DATE_FORMAT(q.created_at,'%W') AS day,
+            DATE_FORMAT(q.created_at,'%h:%i %p') AS start_time,
+            DATE_FORMAT(q.ended_at,'%h:%i %p') AS end_time,
 
-                q.total,
+            TIMESTAMPDIFF(
+                MINUTE,
+                q.created_at,
+                q.ended_at
+            ) AS duration
 
-                q.correct,
+        FROM quiz_sessions q
+        JOIN subjects s
+            ON s.id = q.subject_id
 
-                q.wrong,
-
-                q.score,
-
-                q.level,
-
-                DATE_FORMAT(q.created_at,'%d %b %Y') AS date,
-
-                DATE_FORMAT(q.created_at,'%W') AS day,
-
-                DATE_FORMAT(q.created_at,'%h:%i %p') AS start_time,
-
-                DATE_FORMAT(q.ended_at,'%h:%i %p') AS end_time,
-
-                TIMESTAMPDIFF(
-                    MINUTE,
-                    q.created_at,
-                    q.ended_at
-                ) AS duration
-
-            FROM quiz_sessions q
-
-            JOIN subjects s
-            ON s.id=q.subject_id
-
-            WHERE q.session_id=%s
-
-        """, (session_id,))
+        WHERE q.session_id=%s
+        """,(session_id,))
 
         report = cursor.fetchone()
+
+        if not report:
+
+            cursor.close()
+            db.close()
+
+            return jsonify({})
+
+        cursor.execute("""
+        SELECT COUNT(*) total
+        FROM attempts
+        WHERE session_id=%s
+        """,(session_id,))
+
+        attempted = cursor.fetchone()["total"]
+
+        report["attempted"] = attempted
+        report["unattempted"] = max(report["total"]-attempted,0)
+
+        report["strengths"] = report["strengths"] or ""
+        report["weaknesses"] = report["weaknesses"] or ""
+        report["recommendations"] = report["recommendations"] or ""
 
         cursor.close()
         db.close()
@@ -1446,7 +1048,6 @@ def get_quiz_report():
         return jsonify(report)
 
     except Exception as e:
-
         import traceback
         traceback.print_exc()
 
@@ -1457,83 +1058,67 @@ def get_quiz_report():
 def next_question():
 
     try:
-        db = get_db()
-        cursor = db.cursor(dictionary=True)
-        
-        user_id = request.args.get("user_id")
-        subject_id = request.args.get("subject_id")
-        session_id = request.args.get("session_id")
+        db=get_db()
+        cursor=db.cursor(dictionary=True)
+
+        session_id=request.args.get("session_id")
+
         cursor.execute("""
         SELECT level
         FROM quiz_sessions
         WHERE session_id=%s
         """,(session_id,))
 
-        row=cursor.fetchone()
+        session=cursor.fetchone()
 
-        if row:
-            level=row["level"]
+        if not session:
+            cursor.close()
+            db.close()
+            return jsonify({
+                "success":False,
+                "message":"Session not found"
+            })
+
+        current_level=session["level"]
+
+        cursor.execute("""
+        SELECT *
+        FROM items
+        WHERE session_id=%s
+        AND difficulty=%s
+        AND id NOT IN
+        (
+            SELECT item_id
+            FROM attempts
+            WHERE session_id=%s
+        )
+        """,(session_id,current_level,session_id))
+
+        questions=cursor.fetchall()
+
+        if questions:
+            question=random.choice(questions)
         else:
-            level="easy"
-
-        levels = ["easy", "medium", "hard"]
-
-        if level not in levels:
-            level = "easy"
-
-        current_index = levels.index(level)
-
-        question = None
-        selected_level = level
-
-        # Try current level and then remaining levels
-        for i in range(current_index, len(levels)):
-
-            selected_level = levels[i]
-
-            cursor.execute("""
-                SELECT *
-                FROM items
-                WHERE subject_id=%s
-                AND difficulty=%s
-                AND id NOT IN
-                (
-                    SELECT item_id
-                    FROM attempts
-                    WHERE session_id=%s
-                )
-                ORDER BY RAND()
-                LIMIT 1
-            """,(subject_id, selected_level, session_id))
-
-            question = cursor.fetchone()
-
-            if question:
-                break
-
+            question=None
 
         if not question:
-            for i in range(0, current_index):
-                selected_level = levels[i]
+
+            for level in ["easy","medium","hard"]:
 
                 cursor.execute("""
-                    SELECT *
-                    FROM items
-                    WHERE subject_id=%s
-                    AND difficulty=%s
-                    AND id NOT IN
-                    (
-                        SELECT item_id
-                        FROM attempts
-                        WHERE session_id=%s
-                    )
-                    ORDER BY RAND()
-                    LIMIT 1
-                """,(subject_id, selected_level, session_id))
+                SELECT *
+                FROM items
+                WHERE session_id=%s
+                AND difficulty=%s
+                AND id NOT IN
+                (SELECT item_id FROM attempts WHERE session_id=%s)
+                """,(session_id,level,session_id))
 
-                question = cursor.fetchone()
+                questions=cursor.fetchall()
 
-                if question:
+                if questions:
+                    question=random.choice(questions)
+                    current_level=level
                     break
 
         cursor.close()
@@ -1541,22 +1126,22 @@ def next_question():
 
         if not question:
             return jsonify({
-                "success": False,
-                "finished": True,
-                "message": "Quiz Completed"
+                "success":False,
+                "finished":True,
+                "message":"Quiz Completed"
             })
 
         return jsonify({
-            "success": True,
-            "question": question,
-            "level": selected_level
+            "success":True,
+            "question":question,
+            "level":current_level
         })
 
     except Exception as e:
-        print("next_question:", e)
+        print(e)
         return jsonify({
-            "success": False,
-            "message": str(e)
+            "success":False,
+            "message":str(e)
         })
 
 
@@ -1594,94 +1179,110 @@ def get_score():
         })
         
 
-@app.route("/quiz_stats")
-def quiz_stats():
-
-    try:
-        db = get_db()
-        cursor = db.cursor()
-        user_id = request.args.get("user_id")
-        cursor.execute("SELECT COUNT(*) FROM items")
-        total = cursor.fetchone()[0]
-
-        cursor.execute(
-            "SELECT COUNT(*) FROM attempts WHERE user_id=%s",
-            (user_id,)
-        )
-        attempted = cursor.fetchone()[0]
-        remaining = total - attempted
-
-        cursor.execute("""
-        SELECT level
-        FROM quiz_sessions
-        WHERE user_id=%s
-        ORDER BY id DESC
-        LIMIT 1
-        """,(user_id,))
-
-        row = cursor.fetchone()
-        level = row[0] if row else "easy"
-
-        return jsonify({
-            "total": total,
-            "attempted": attempted,
-            "remaining": remaining,
-            "level": level
-        })
-
-    finally:
-        cursor.close()
-        db.close()
-
-
 @app.route("/get_latest_result")
 def get_latest_result():
-
     try:
         user_id = request.args.get("user_id")
+
+        if not user_id:
+            return jsonify({
+                "success": False,
+                "message": "User ID is required."
+            })
+
         db = get_db()
         cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
             SELECT
-                s.name subject,
+                q.id,
+                q.session_id,
+                s.name AS subject,
                 q.quiz_number,
                 q.total,
                 q.correct,
                 q.wrong,
                 q.score,
                 q.level,
-                DATE_FORMAT(q.created_at,'%d %b %Y') date,
-                DATE_FORMAT(q.created_at,'%W') day,
-                DATE_FORMAT(q.created_at,'%h:%i %p') start,
-                DATE_FORMAT(q.ended_at,'%h:%i %p') end,
-                TIMESTAMPDIFF(MINUTE,q.created_at,q.ended_at) duration
+                q.strengths,
+                q.weaknesses,
+                q.recommendations,
+                q.ai_summary,
+                q.next_level,
+                DATE_FORMAT(q.created_at, '%d %b %Y') AS date,
+                DATE_FORMAT(q.created_at, '%W') AS day,
+                DATE_FORMAT(q.created_at, '%h:%i %p') AS start,
+                DATE_FORMAT(q.ended_at, '%h:%i %p') AS end,
+                TIMESTAMPDIFF(
+                    MINUTE,
+                    q.created_at,
+                    q.ended_at
+                ) AS duration
             FROM quiz_sessions q
-            JOIN subjects s
-            ON s.id=q.subject_id
-            WHERE
-                q.user_id=%s
-                AND q.ended_at IS NOT NULL
+            JOIN subjects s ON s.id = q.subject_id
+            WHERE q.user_id = %s
+              AND q.ended_at IS NOT NULL
             ORDER BY q.id DESC
             LIMIT 1
-        """,(user_id,))
+        """, (user_id,))
 
         row = cursor.fetchone()
+
+        if not row:
+            cursor.close()
+            db.close()
+
+            return jsonify({
+                "success": False,
+                "message": "No completed quiz found."
+            })
+
+        total = int(row["total"] or 0)
+        correct = int(row["correct"] or 0)
+        wrong = int(row["wrong"] or 0)
+
+        attempted = correct + wrong
+        unattempted = max(total - attempted, 0)
+
+        accuracy = (
+            round((correct / attempted) * 100, 2)
+            if attempted > 0
+            else 0
+        )
+
         cursor.close()
         db.close()
 
-        if not row:
-            return jsonify({
-                "success":False
-            })
-
-        row["success"]=True
-        return jsonify(row)
+        return jsonify({
+            "success": True,
+            "session_id": row["session_id"],
+            "subject": row["subject"],
+            "quiz_number": row["quiz_number"],
+            "total": total,
+            "attempted": attempted,
+            "unattempted": unattempted,
+            "correct": correct,
+            "wrong": wrong,
+            "score": accuracy,
+            "level": row["level"],
+            "date": row["date"],
+            "day": row["day"],
+            "start": row["start"],
+            "end": row["end"],
+            "duration": row["duration"],
+            "strengths": row["strengths"],
+            "weaknesses": row["weaknesses"],
+            "recommendations": row["recommendations"],
+            "ai_summary": row["ai_summary"],
+            "next_level": row["next_level"]
+        })
 
     except Exception as e:
-        print(e)
+        print("GET LATEST RESULT ERROR:", e)
+
         return jsonify({
-            "success":False
+            "success": False,
+            "message": str(e)
         })
 
 
@@ -1689,52 +1290,204 @@ def get_latest_result():
 def end_quiz():
 
     try:
-        data=request.get_json()
-        session_id=data["session_id"]
-        db=get_db()
-        cursor=db.cursor(dictionary=True)
+        data = request.get_json()
+        session_id = data["session_id"]
+
+        db = get_db()
+        cursor = db.cursor(dictionary=True)
 
         cursor.execute("""
-        SELECT COUNT(*) AS total,SUM(is_correct) AS correct
-        FROM attempts
-        WHERE session_id=%s
-        """,(session_id,))
+            SELECT COUNT(*) AS total,
+                   SUM(is_correct) AS correct
+            FROM attempts
+            WHERE session_id=%s
+        """, (session_id,))
 
-        stats=cursor.fetchone()
-        total=stats["total"] or 0
-        correct=stats["correct"] or 0
-        wrong=total-correct
-        score=0
+        stats = cursor.fetchone()
 
-        if total>0:
-            score=round((correct/total)*100,2)
+        total = stats["total"] or 0
+        correct = stats["correct"] or 0
+        wrong = total - correct
+        score = 0
 
-        cursor.execute("""SELECT level FROM quiz_sessions WHERE session_id=%s""",(session_id,))
-        row=cursor.fetchone()
-        level=row["level"]
+        if total > 0:
+            score = round((correct / total) * 100, 2)
 
         cursor.execute("""
-        UPDATE quiz_sessions
-        SET total=%s,correct=%s, wrong=%s,score=%s, ended_at=NOW()
-        WHERE session_id=%s
-        """,(total,correct,wrong,score,session_id))
+            SELECT level
+            FROM quiz_sessions
+            WHERE session_id=%s
+        """, (session_id,))
+
+        row = cursor.fetchone()
+        level = row["level"]
+
+        cursor.execute("""
+            SELECT
+                i.question,
+                i.topic,
+                i.difficulty,
+                a.is_correct
+            FROM attempts a
+            JOIN items i
+                ON a.item_id = i.id
+            WHERE a.session_id=%s
+        """, (session_id,))
+
+        questions = cursor.fetchall()
+
+        report = {
+            "score": score,
+            "correct": correct,
+            "wrong": wrong,
+            "total": total,
+            "level": level,
+            "questions": questions
+        }
+
+        try:
+            ai = RecommendationAgent.generate(report)
+
+            generic_text = " ".join(
+                str(value).lower()
+                for key in ("strengths", "weaknesses", "recommendations")
+                for value in ai.get(key, [])
+            )
+
+            vague = (
+                "you attempted the quiz and identified areas to improve",
+                "several concepts need stronger understanding",
+                "review the subject notes and retry the quiz"
+            )
+
+            if any(phrase in generic_text for phrase in vague):
+                raise ValueError("AI returned generic recommendation text.")
+
+        except Exception as ai_error:
+            print("Recommendation AI unavailable:", ai_error)
+
+            topic_stats = {}
+
+            for q in questions:
+                topic = str(q.get("topic") or "General").strip()
+
+                if topic not in topic_stats:
+                    topic_stats[topic] = {
+                        "attempted": 0,
+                        "correct": 0
+                    }
+
+                topic_stats[topic]["attempted"] += 1
+
+                if q.get("is_correct"):
+                    topic_stats[topic]["correct"] += 1
+
+            strengths = []
+            weaknesses = []
+            recommendations = []
+
+            for topic, values in topic_stats.items():
+                attempted_topic = values["attempted"]
+                correct_topic = values["correct"]
+
+                if attempted_topic == 0:
+                    continue
+
+                topic_accuracy = round(
+                    (correct_topic / attempted_topic) * 100, 1
+                )
+
+                topic_text = (
+                    f"{topic} — {topic_accuracy:.0f}% "
+                    f"({correct_topic}/{attempted_topic})"
+                )
+
+                if topic_accuracy >= 80:
+                    strengths.append(topic_text)
+                    recommendations.append(
+                        f"{topic}: Strong area — you answered "
+                        f"{correct_topic} of {attempted_topic} correctly. "
+                        "Keep practising and try harder questions."
+                    )
+
+                elif topic_accuracy >= 50:
+                    weaknesses.append(topic_text)
+                    recommendations.append(
+                        f"{topic}: Needs improvement — review the concepts "
+                        "behind your wrong answers and practise more questions."
+                    )
+
+                else:
+                    weaknesses.append(topic_text)
+                    recommendations.append(
+                        f"{topic}: Priority area — revise the fundamentals "
+                        "and practise basic questions before harder ones."
+                    )
+
+            if not strengths:
+                strengths = [
+                    "No topic reached 80% accuracy in this quiz."
+                ]
+
+            if not weaknesses:
+                weaknesses = [
+                    "No major topic-level weakness was identified."
+                ]
+
+            if not recommendations:
+                recommendations = [
+                    "Review the questions you got wrong and practise "
+                    "the related topics before retaking the quiz."
+                ]
+
+            ai = {
+                "strengths": strengths,
+                "weaknesses": weaknesses,
+                "recommendations": list(dict.fromkeys(recommendations))
+            }
+
+        cursor.execute("""
+            UPDATE quiz_sessions
+            SET
+                correct=%s,
+                wrong=%s,
+                score=%s,
+                level=%s,
+                strengths=%s,
+                weaknesses=%s,
+                recommendations=%s,
+                ended_at=NOW()
+            WHERE session_id=%s
+        """,
+        (
+            correct,
+            wrong,
+            score,
+            level,
+            "\n".join(map(str, ai.get("strengths", []))),
+            "\n".join(map(str, ai.get("weaknesses", []))),
+            "\n".join(map(str, ai.get("recommendations", []))),
+            session_id
+        ))
 
         db.commit()
+
         cursor.close()
         db.close()
 
         return jsonify({
-            "success":True,
-            "score":score,
-            "level":level
+            "success": True,
+            "score": score,
+            "level": level
         })
 
     except Exception as e:
-        print(e)
+        traceback.print_exc()
+
         return jsonify({
-            "success":False,
-            "message":str(e)
+            "success": False,
+            "message": str(e)
         })
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=True,use_reloader=False)
